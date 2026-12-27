@@ -16,14 +16,88 @@ jobs:
           java-version: 21
       - name: Set up the app
         run: |
-          mkdir www && cp index.html www/
+          mkdir -p www && cp index.html www/
+          if [ -d assets ]; then cp -r assets www/; fi
           npm init -y
-          npm install @capacitor/core@8 @capacitor/android@8 @capacitor/cli@8 @capacitor-community/background-geolocation@1
-          echo '{"appId":"ke.irk.app","appName":"IRK","webDir":"www","android":{"useLegacyBridge":true}}' > capacitor.config.json
+          npm install @capacitor/core@8 @capacitor/android@8 @capacitor/cli@8 @capacitor-community/background-geolocation@1 @capacitor-community/text-to-speech@8
+          cat <<'EOF' > capacitor.config.json
+          {
+            "appId": "ke.irk.app",
+            "appName": "IRK",
+            "webDir": "www",
+            "android": {
+              "allowMixedContent": true
+            }
+          }
+          EOF
           npx cap add android
-          for p in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION FOREGROUND_SERVICE FOREGROUND_SERVICE_LOCATION POST_NOTIFICATIONS; do
-            sed -i "s#</manifest>#<uses-permission android:name=\"android.permission.$p\" />\n</manifest>#" android/app/src/main/AndroidManifest.xml
-          done
+          npx cap sync android
+          npx cap doctor || true
+      - name: Merge Android permissions and TTS query
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          perms = [
+              "ACCESS_COARSE_LOCATION",
+              "ACCESS_FINE_LOCATION",
+              "ACCESS_BACKGROUND_LOCATION",
+              "FOREGROUND_SERVICE",
+              "FOREGROUND_SERVICE_LOCATION",
+              "POST_NOTIFICATIONS",
+          ]
+          existing = {el.attrib.get(ns + "name") for el in root.findall("uses-permission")}
+          for p in perms:
+              full = f"android.permission.{p}"
+              if full not in existing:
+                  ET.SubElement(root, "uses-permission", {ns + "name": full})
+          queries = root.find("queries")
+          if queries is None:
+              queries = ET.SubElement(root, "queries")
+          has_tts = any(
+              act.attrib.get(ns + "name") == "android.intent.action.TTS_SERVICE"
+              for intent in queries.findall("intent")
+              for act in intent.findall("action")
+          )
+          if not has_tts:
+              intent = ET.SubElement(queries, "intent")
+              ET.SubElement(intent, "action", {ns + "name": "android.intent.action.TTS_SERVICE"})
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          PY
+      - name: Add app icons across densities
+        run: |
+          if [ -f logo.png ]; then
+            sudo apt-get update && sudo apt-get install -y imagemagick
+            res="android/app/src/main/res"
+            declare -A sizes=(
+              [mipmap-mdpi]=48
+              [mipmap-hdpi]=72
+              [mipmap-xhdpi]=96
+              [mipmap-xxhdpi]=144
+              [mipmap-xxxhdpi]=192
+            )
+            for d in "${!sizes[@]}"; do
+              sz="${sizes[$d]}"
+              mkdir -p "$res/$d"
+              convert logo.png -background "#ffffff" -gravity center -resize "${sz}x${sz}" -extent "${sz}x${sz}" "$res/$d/ic_launcher.png"
+              cp "$res/$d/ic_launcher.png" "$res/$d/ic_launcher_round.png"
+            done
+          fi
+      - name: Use signing key
+        env:
+          KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            mkdir -p ~/.android android/app
+            echo "$KEY" | base64 -d > ~/.android/debug.keystore
+            cp ~/.android/debug.keystore android/app/debug.keystore
+          else
+            echo "SIGNING_KEY not set; using default generated debug keystore."
+          fi
       - name: Build APK
         run: cd android && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
