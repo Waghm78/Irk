@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IRK - I Run Kinoo</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#0f0f0f;color:#fff;margin:0;padding:16px 16px 90px}
+h1{margin:4px 0}.orange{color:#fc4c02}small{color:#aaa}
+.page{display:none;max-width:460px;margin:auto}.page.active{display:block}
+.card{background:#1c1c1c;border-radius:16px;padding:14px;margin:10px 0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+button{background:#2a2a2a;color:#fff;border:0;border-radius:999px;padding:12px 16px;font-weight:bold;margin:4px}
+.primary{background:#fc4c02}.green{background:#22c55e}.purple{background:#8b5cf6}.red{background:#ef4444}
+input,select{width:100%;padding:13px;border-radius:12px;border:0;margin:6px 0;font-size:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.big{font-size:28px;font-weight:bold}.label{font-size:12px;color:#aaa;text-transform:uppercase}
+#map{height:280px;border-radius:16px;background:#222;margin:12px 0}
+nav{position:fixed;left:0;right:0;bottom:0;background:#181818;display:flex;justify-content:space-around;padding:9px;border-top:1px solid #333;z-index:999}
+nav button{background:none;font-size:12px;padding:7px}nav button.active{color:#fc4c02}
+.avatar{width:48px;height:48px;border-radius:50%;background:#fc4c02;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:bold}
+#guide{display:none;position:fixed;inset:0;background:#0f0f0f;z-index:2100;padding:24px;text-align:center}
+#guideEmoji{font-size:90px;margin:24px}#guideTimer{font-size:64px;font-weight:bold;color:#fc4c02}
+.dot{width:11px;height:11px;border-radius:50%;display:inline-block;background:#22c55e}
+</style>
+<script>
+var active=false;
+var distance=0;
+function $(id){return document.getElementById(id);}
+function showPage(id,btn){
+ var pages=document.querySelectorAll('.page');
+ for(var i=0;i<pages.length;i++){pages[i].classList.remove('active');}
+ $(id).classList.add('active');
+ var btns=document.querySelectorAll('nav button');
+ for(var j=0;j<btns.length;j++){btns[j].classList.remove('active');}
+ btn.classList.add('active');
+ if(id==='record'&&window.map&&map.invalidateSize){setTimeout(function(){map.invalidateSize();},100);}
+ render();
+}
+function getRuns(){
+ try{return JSON.parse(localStorage.getItem('irkRuns')||'[]');}catch(e){return[];}
+}
+function getUser(){
+ try{return JSON.parse(localStorage.getItem('irkUser'))||{name:'Dima Ali',user:'dimaAli'};}
+ catch(e){return{name:'Dima Ali',user:'dimaAli'};}
+}
+function saveProfile(){
+ var name=$('nameInput').value||'Runner';
+ var user=($('userInput').value||'irk').replace('@','');
+ localStorage.setItem('irkUser',JSON.stringify({name:name,user:user}));
+ render();
+ alert('Profile saved');
+}
+function fmt(s){
+ s=Math.floor(s);
+ var m=Math.floor(s/60);
+ var x=s%60;
+ return (m<10?'0':'')+m+':'+(x<10?'0':'')+x;
+}
+function render(){
+ var u=getUser();
+ $('profileName').textContent=u.name;
+ $('profileUser').textContent='@'+u.user;
+ $('avatar').textContent=u.name.charAt(0).toUpperCase();
+ $('nameInput').value=u.name;
+ $('userInput').value=u.user;
+ var runs=getRuns();
+ var total=0;
+ for(var i=0;i<runs.length;i++){total+=Number(runs[i].km);}
+ $('totalKm').textContent=total.toFixed(1)+' km';
+ $('totalRuns').textContent=runs.length;
+ $('challengeText').textContent='Your total: '+total.toFixed(1)+' / 50 km';
+ $('badges').textContent=total>=10?'10km total badge':(runs.length?'First activity badge':'Finish runs to earn badges');
+ if(runs.length){
+  var html='';
+  for(var k=0;k<runs.length;k++){
+   var r=runs[k];
+   html+='<div class="card"><b>'+u.name+'</b> <small>@'+u.user+'</small>';
+   html+='<p>'+r.type+' - '+r.date+'</p><h2>'+r.km+' km</h2>';
+   html+='<small>'+r.time+' - '+r.pace+'/km</small><br>';
+   html+='<button onclick="this.textContent=\'Kudos given\'">Kudos</button></div>';
+  }
+  $('feedList').innerHTML=html;
+ }else{
+  $('feedList').innerHTML='<div class="card"><small>No activities yet. Tap Record and run.</small></div>';
+ }
+ $('liveList').innerHTML='<div class="card"><span class="dot"></span> <b>'+u.name+'</b><br><small>'+(active?'Running now - '+(distance/1000).toFixed(2)+' km':'Online')+'</small></div>';
+}
+function joinGroup(btn){
+ btn.textContent='Joined';
+ btn.className='green';
+}
+var WARM=[['🚶','March in Place'],['🦵','Leg Swings Right'],['🦵','Leg Swings Left'],['🏃','High Knees'],['🍑','Butt Kicks'],['🤸','Walking Lunges'],['⭕','Hip Circles'],['🦶','Ankle Hops'],['💪','Arm Circles'],['🏃','Easy Jog']];
+var STRETCH=[['🦶','Calf Right'],['🦶','Calf Left'],['🦵','Quad Right'],['🦵','Quad Left'],['🦵','Hamstring Right'],['🦵','Hamstring Left'],['🍑','Glute Right'],['🍑','Glute Left'],['🤸','Hip Flexor Right'],['🤸','Hip Flexor Left']];
+var guideList=[],guideIdx=0,guideSec=30,guideInt=null;
+function speak(t){
+ if('speechSynthesis' in window){
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(t));
+ }
+}
+function startGuide(type){
+ guideList=(type==='warm'?WARM:STRETCH);
+ guideIdx=0;guideSec=30;
+ $('guideTitle').textContent=(type==='warm'?'Warm Up 5 min':'Stretch 5 min');
+ $('guide').style.display='block';
+ showGuide();
+ clearInterval(guideInt);
+ guideInt=setInterval(function(){
+  guideSec--;
+  $('guideTimer').textContent=guideSec;
+  if(guideSec<=0){guideNext();}
+ },1000);
+}
+function showGuide(){
+ var e=guideList[guideIdx];
+ $('guideStep').textContent=(guideIdx+1)+' of '+guideList.length;
+ $('guideEmoji').textContent=e[0];
+ $('guideName').textContent=e[1];
+ $('guideTip').textContent='30 seconds. Stop if it hurts.';
+ $('guideTimer').textContent=guideSec;
+ speak(e[1]);
+}
+function guideNext(){
+ guideIdx++;guideSec=30;
+ if(guideIdx>=guideList.length){guideClose();alert('Complete');return;}
+ showGuide();
+}
+function guideClose(){
+ clearInterval(guideInt);
+ $('guide').style.display='none';
+ if('speechSynthesis' in window){speechSynthesis.cancel();}
+}
+</script>
+</head>
+<body>
+
+<section id="feed" class="page active">
+<h1>IRK <span class="orange">Feed</span></h1>
+<p><small>I Run Kinoo - Everyone is invited</small></p>
+<div class="card">
+<b>Warm up before you run</b>
+<p><small>5 min guided warm up</small></p>
+<button class="green" onclick="startGuide('warm')">Start Warm Up</button>
+</div>
+<div id="feedList"></div>
+</section>
+
+<section id="record" class="page">
+<h1>Record</h1>
+<p id="status" style="color:#22c55e;font-weight:bold">Ready</p>
+<select id="activity">
+<option>Run</option><option>Walk</option><option>Hike</option><option>Cycle</option>
+</select>
+<div class="grid">
+<div class="card"><div class="label">Distance</div><div class="big" id="dist">0.00 km</div></div>
+<div class="card"><div class="label">Time</div><div class="big" id="time">00:00</div></div>
+<div class="card"><div class="label">Pace</div><div class="big" id="pace">--:--</div></div>
+<div class="card"><div class="label">Speed</div><div class="big" id="speed">0.0 km/h</div></div>
+</div>
+<div id="map"></div>
+<p><small id="gps">GPS waiting</small></p>
+<p><small id="screenNote">Keep this page open while you record.</small></p>
+<button class="green" onclick="startGuide('warm')">Warm Up</button>
+<button class="primary" id="startBtn">Start</button>
+<button class="red" id="stopBtn">Finish</button>
+<button class="purple" onclick="startGuide('stretch')">Stretch</button>
+</section>
+
+<section id="live" class="page">
+<h1>Live <span class="orange">Now</span></h1>
+<p><small>Online and running now</small></p>
+<div id="liveList"></div>
+<div class="card"><small>Other runners appear after cloud accounts.</small></div>
+</section>
+
+<section id="groups" class="page">
+<h1>Groups</h1>
+<div class="card"><div class="row">
+<span><b>I Run Kinoo</b><br><small>Everyone is invited - Public</small></span>
+<button class="primary" onclick="joinGroup(this)">Join</button>
+</div></div>
+<div class="card"><div class="row">
+<span><b>Run Kenya</b><br><small>All Kenya runners</small></span>
+<button onclick="joinGroup(this)">Join</button>
+</div></div>
+<h3>Events</h3>
+<div class="card"><b>Saturday Kinoo Run</b>
+<p><small>6:00 AM - All paces welcome</small></p>
+<button class="green" onclick="this.textContent='Going'">Join Event</button></div>
+<h3>Challenge</h3>
+<div class="card"><b>50 km This Month</b>
+<p><small id="challengeText"></small></p></div>
+</section>
+
+<section id="profile" class="page">
+<div class="row">
+<span class="avatar" id="avatar">D</span>
+<span style="flex:1"><b id="profileName">Dima Ali</b><br><small id="profileUser">@dimaAli</small></span>
+</div>
+<div class="grid">
+<div class="card"><div class="big">0</div><small>Followers</small></div>
+<div class="card"><div class="big">0</div><small>Following</small></div>
+<div class="card"><div class="big" id="totalKm">0 km</div><small>Total</small></div>
+<div class="card"><div class="big" id="totalRuns">0</div><small>Activities</small></div>
+</div>
+<div class="card">
+<b>Edit Profile</b>
+<input id="nameInput" placeholder="Your name">
+<input id="userInput" placeholder="Username">
+<button class="primary" onclick="saveProfile()">Save Profile</button>
+</div>
+<div class="card"><b>Badges</b><p><small id="badges"></small></p></div>
+<div class="card"><b>Training Plans</b><p><small>5K - 10K - Half Marathon</small></p></div>
+</section>
+
+<div id="guide">
+<h2 id="guideTitle"></h2>
+<p><small id="guideStep"></small></p>
+<div id="guideEmoji"></div>
+<h2 id="guideName"></h2>
+<p id="guideTip"></p>
+<div id="guideTimer">30</div>
+<button onclick="guideNext()">Next</button>
+<button onclick="guideClose()">Close</button>
+</div>
+
+<nav>
+<button class="active" onclick="showPage('feed',this)">Feed</button>
+<button onclick="showPage('record',this)">Record</button>
+<button onclick="showPage('live',this)">Live</button>
+<button onclick="showPage('groups',this)">Groups</button>
+<button onclick="showPage('profile',this)">Profile</button>
+</nav>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+var map=null,line=null,marker=null;
+var watchId=null,last=null,smooth=null;
+var lastTick=0,elapsed=0,timer=null,track=[],lastMove=0;
+var wakeLock=null,lastDraft=0;
+try{
+ map=L.map('map').setView([-1.25,36.68],13);
+ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'OpenStreetMap'}).addTo(map);
+ line=L.polyline([],{color:'#fc4c02',weight:5}).addTo(map);
+}catch(e){
+ $('map').innerHTML='<p style="padding:20px">Map failed, GPS still works</p>';
+}
+/* Inside the Android app, GPS keeps running with the screen locked */
+function nativeGPS(){
+ var c=window.Capacitor;
+ return c&&c.isNativePlatform&&c.isNativePlatform()&&c.Plugins?c.Plugins.BackgroundGeolocation:null;
+}
+function startWatch(){
+ var bg=nativeGPS();
+ if(!bg){
+  watchId=navigator.geolocation.watchPosition(onPosition,onError,{enableHighAccuracy:true,maximumAge:0});
+  return;
+ }
+ watchId=Promise.resolve(bg.addWatcher({
+  backgroundTitle:'IRK is recording',
+  backgroundMessage:'Tracking your run',
+  requestPermissions:true,
+  stale:false,
+  distanceFilter:0
+ },function(loc,err){
+  if(err){onError({code:err.code==='NOT_AUTHORIZED'?1:2});return;}
+  if(loc){onPosition({coords:loc});}
+ }));
+}
+function stopWatch(){
+ var bg=nativeGPS();
+ if(!bg){navigator.geolocation.clearWatch(watchId);return;}
+ watchId.then(function(id){bg.removeWatcher({id:id});});
+}
+function keepAwake(){
+ if(nativeGPS()){
+  $('screenNote').textContent='You can lock the screen while recording.';
+  return;
+ }
+ if(!('wakeLock' in navigator)){
+  $('screenNote').textContent='Your browser cannot keep the screen on. Keep it unlocked.';
+  return;
+ }
+ navigator.wakeLock.request('screen').then(function(lock){
+  if(!active){lock.release();return;}
+  wakeLock=lock;
+  $('screenNote').textContent='Screen will stay on while recording.';
+ }).catch(function(){
+  $('screenNote').textContent='Could not keep the screen on. Keep it unlocked.';
+ });
+}
+function allowSleep(){
+ if(wakeLock){wakeLock.release().catch(function(){});wakeLock=null;}
+ $('screenNote').textContent='Keep this page open while you record.';
+}
+document.addEventListener('visibilitychange',function(){
+ if(active&&document.visibilityState==='visible'){keepAwake();}
+});
+function hav(a,b){
+ var R=6371000;
+ var r=function(x){return x*Math.PI/180;};
+ var dLat=r(b.lat-a.lat);
+ var dLon=r(b.lon-a.lon);
+ var s=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dLon/2)*Math.sin(dLon/2);
+ return 2*R*Math.asin(Math.sqrt(s));
+}
+function secs(){return elapsed;}
+function update(){
+ /* Time counts only while you are moving */
+ var now=Date.now();
+ if(active&&now-lastMove<6000){elapsed+=(now-lastTick)/1000;}
+ lastTick=now;
+ if(active&&distance>=10&&now-lastDraft>5000){lastDraft=now;saveDraft();}
+ $('time').textContent=fmt(secs());
+ $('dist').textContent=(distance/1000).toFixed(2)+' km';
+ $('pace').textContent=distance>20?fmt(secs()/(distance/1000))+' /km':'--:--';
+ if(active&&last&&Date.now()-lastMove>6000){
+  $('status').textContent='Stopped';
+  $('speed').textContent='0.0 km/h';
+ }
+}
+function runRecord(){
+ return{
+  type:$('activity').value,
+  km:(distance/1000).toFixed(2),
+  time:fmt(elapsed),
+  pace:fmt(elapsed/(distance/1000)),
+  date:new Date().toLocaleDateString(),
+  track:track
+ };
+}
+/* A copy of the run in progress, kept in case the page closes */
+function saveDraft(){
+ try{localStorage.setItem('irkDraft',JSON.stringify(runRecord()));}catch(e){}
+}
+function recoverDraft(){
+ try{
+  var draft=JSON.parse(localStorage.getItem('irkDraft'));
+  if(!draft){return;}
+  var runs=getRuns();
+  runs.unshift(draft);
+  localStorage.setItem('irkRuns',JSON.stringify(runs));
+  localStorage.removeItem('irkDraft');
+  alert('Your unfinished run was saved to the feed.');
+ }catch(e){}
+}
+function resetRun(){
+ try{localStorage.removeItem('irkDraft');}catch(e){}
+ distance=0;elapsed=0;last=null;smooth=null;track=[];
+ if(line){line.setLatLngs([]);}
+ $('speed').textContent='0.0 km/h';
+ update();
+}
+function endTracking(){
+ active=false;
+ clearInterval(timer);
+ stopWatch();
+ allowSleep();
+}
+function addPoint(p){
+ last={lat:p.lat,lon:p.lon};
+ track.push(last);
+ if(line){line.addLatLng([last.lat,last.lon]);}
+}
+function onPosition(pos){
+ if(!active){return;}
+ var acc=pos.coords.accuracy;
+ $('gps').textContent='GPS accuracy '+Math.round(acc)+'m';
+ var raw={lat:pos.coords.latitude,lon:pos.coords.longitude};
+ if(map&&window.L){
+  if(!marker){
+   marker=L.circleMarker([raw.lat,raw.lon],{radius:7,color:'#fc4c02',fillOpacity:1}).addTo(map);
+   map.setView([raw.lat,raw.lon],16);
+  }else{
+   marker.setLatLng([raw.lat,raw.lon]);
+   map.panTo([raw.lat,raw.lon]);
+  }
+ }
+ if(acc>20){return;}
+ /* After a GPS gap, restart from here without counting the jump */
+ if(last&&hav(last,raw)>=100){
+  smooth=raw;
+  addPoint(raw);
+  return;
+ }
+ smooth=smooth?{lat:smooth.lat*0.4+raw.lat*0.6,lon:smooth.lon*0.4+raw.lon*0.6}:raw;
+ if(!last){
+  addPoint(smooth);
+  return;
+ }
+ var d=hav(last,smooth);
+ if(d>=3&&d<100){
+  distance+=d;
+  addPoint(smooth);
+  lastMove=Date.now();
+  $('speed').textContent=((pos.coords.speed||0)*3.6).toFixed(1)+' km/h';
+  $('status').textContent='Moving';
+ }
+ update();
+}
+function onError(e){
+ if(e.code!==1){
+  $('gps').textContent='GPS signal lost. Still trying.';
+  return;
+ }
+ /* Location permission denied: stop the timer */
+ elapsed=secs();
+ endTracking();
+ if(distance>=10){saveRun();}
+ resetRun();
+ render();
+ $('status').textContent='Not recording';
+ alert('Location is blocked. Allow location for this page in your browser settings, then tap Start.');
+}
+function startRun(){
+ if(active){return;}
+ if(!nativeGPS()&&!navigator.geolocation){alert('This browser does not support GPS.');return;}
+ resetRun();
+ active=true;
+ lastTick=Date.now();
+ lastMove=0;
+ $('status').textContent='Recording';
+ timer=setInterval(update,500);
+ keepAwake();
+ render();
+ startWatch();
+}
+function saveRun(){
+ var runs=getRuns();
+ runs.unshift(runRecord());
+ try{localStorage.setItem('irkRuns',JSON.stringify(runs));}
+ catch(e){alert('Could not save this run. Storage may be full.');}
+}
+$('startBtn').onclick=function(){
+ if(active){return;}
+ if(confirm('Warm up 5 min first? OK = Warm Up, Cancel = Start Run')){
+  startGuide('warm');
+ }else{
+  startRun();
+ }
+};
+$('stopBtn').onclick=function(){
+ if(!active){return;}
+ elapsed=secs();
+ endTracking();
+ if(distance>=10){saveRun();}
+ resetRun();
+ $('status').textContent='Finished';
+ render();
+ if(confirm('Start 5 min stretching?')){startGuide('stretch');}
+};
+recoverDraft();
+render();
+update();
+</script>
+</body>
+</html>
